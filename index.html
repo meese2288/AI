@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>言葉の傾向学習AI - プロトタイプ</title>
+<style>
+  body { font-family: sans-serif; background: #121417; color: #e6edf3; max-width: 640px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 1.3rem; border-bottom: 1px solid #30363d; padding-bottom: 8px; }
+  .box { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+  textarea, input { width: 100%; box-sizing: border-box; background: #0d1117; color: #fff; border: 1px solid #30363d; border-radius: 6px; padding: 10px; font-size: 1rem; }
+  button { background: #238636; color: #fff; border: none; border-radius: 6px; padding: 10px 16px; font-size: 0.95rem; cursor: pointer; margin-top: 8px; margin-right: 6px; }
+  button.sub { background: #30363d; }
+  button.danger { background: #da3633; }
+  .log { background: #0d1117; padding: 10px; border-radius: 6px; min-height: 60px; white-space: pre-wrap; line-height: 1.6; }
+  .tag { display: inline-block; background: #21262d; border: 1px solid #30363d; padding: 3px 8px; border-radius: 12px; font-size: 0.85rem; margin: 3px; }
+</style>
+</head>
+<body>
+
+<h1>言葉の傾向学習AI（自作マルコフ脳）</h1>
+
+<div class="box">
+  <div><strong>1. 言葉を教える（学習）</strong></div>
+  <textarea id="inputText" rows="3" placeholder="ここに普段話すような文章を入力して学習させる..."></textarea>
+  <button onclick="learnFromInput()">学習させる</button>
+  <button class="sub" onclick="generateReply()">AIに喋らせる</button>
+</div>
+
+<div class="box">
+  <div><strong>2. AIの生成結果</strong></div>
+  <div id="output" class="log">まだ学習データが少ないか、生成前です。</div>
+</div>
+
+<div class="box">
+  <div><strong>3. あなたの言葉の傾向（学習データ分析）</strong></div>
+  <div id="stats" style="margin-top:8px; font-size:0.9rem;"></div>
+  <button class="danger" onclick="resetBrain()" style="margin-top:12px;">記憶をリセット</button>
+</div>
+
+<script>
+// 脳みそ（学習データ構造）
+let brain = JSON.parse(localStorage.getItem("my_custom_ai_brain")) || {
+  transitions: {}, // {"単語A|単語B": {"単語C": 回数}}
+  wordCounts: {},  // {"単語": 出現回数}
+  starts: []       // 文頭の単語リスト
+};
+
+// 【自作】日本語の簡易分かち書き（文字種の変化や句読点で分割）
+function tokenize(text) {
+  const regex = /[一-龠々]+|[ァ-ヴー]+|[ぁ-ん]+|[a-zA-Z0-9]+|[。、！？!?]/g;
+  return text.match(regex) || [];
+}
+
+// 学習処理（2-gramマルコフ連鎖）
+function learn(text) {
+  const sentences = text.split(/\n|(?<=[。！？!?])/);
+  sentences.forEach(sentence => {
+    const tokens = tokenize(sentence.trim());
+    if (tokens.length < 2) return;
+
+    // 単語の出現頻度を記録
+    tokens.forEach(t => {
+      if (!/^[。、！？!?]$/.test(t)) {
+        brain.wordCounts[t] = (brain.wordCounts[t] || 0) + 1;
+      }
+    });
+
+    // 文頭を記録
+    brain.starts.push([tokens[0], tokens[1]]);
+
+    // 「2語の並び → 次の1語」の傾向を学習
+    const seq = [...tokens, "__END__"];
+    for (let i = 0; i < seq.length - 2; i++) {
+      const state = seq[i] + "|" + seq[i + 1];
+      const next = seq[i + 2];
+      if (!brain.transitions[state]) brain.transitions[state] = {};
+      brain.transitions[state][next] = (brain.transitions[state][next] || 0) + 1;
+    }
+  });
+
+  localStorage.setItem("my_custom_ai_brain", JSON.stringify(brain));
+  updateStats();
+}
+
+// 重み付きランダム選択（よく使う言葉ほど選ばれやすい）
+function weightedChoice(candidates) {
+  const entries = Object.entries(candidates);
+  const total = entries.reduce((sum, [, count]) => sum + count, 0);
+  let r = Math.random() * total;
+  for (const [word, count] of entries) {
+    r -= count;
+    if (r <= 0) return word;
+  }
+  return entries[0][0];
+}
+
+// 文章生成
+function generateReply() {
+  if (brain.starts.length === 0) {
+    document.getElementById("output").textContent = "まずは文章をいくつか学習させてください！";
+    return;
+  }
+  const startPair = brain.starts[Math.floor(Math.random() * brain.starts.length)];
+  let result = [startPair[0], startPair[1]];
+
+  for (let i = 0; i < 40; i++) {
+    const state = result[result.length - 2] + "|" + result[result.length - 1];
+    const nextCandidates = brain.transitions[state];
+    if (!nextCandidates) break;
+
+    const nextWord = weightedChoice(nextCandidates);
+    if (nextWord === "__END__") break;
+    result.push(nextWord);
+  }
+  document.getElementById("output").textContent = result.join("");
+}
+
+function learnFromInput() {
+  const input = document.getElementById("inputText");
+  const text = input.value.trim();
+  if (!text) return;
+  learn(text);
+  input.value = "";
+  generateReply();
+}
+
+// 傾向の可視化
+function updateStats() {
+  const sortedWords = Object.entries(brain.wordCounts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10);
+
+  const stateCount = Object.keys(brain.transitions).length;
+  let html = `学習済みの文脈パターン数: <strong>${stateCount}</strong><br><div style="margin-top:6px;">よく使う言葉トップ10:</div>`;
+  sortedWords.forEach(([word, count]) => {
+    html += `<span class="tag">${word} (${count})</span>`;
+  });
+  document.getElementById("stats").innerHTML = html;
+}
+
+function resetBrain() {
+  localStorage.removeItem("my_custom_ai_brain");
+  brain = { transitions: {}, wordCounts: {}, starts: [] };
+  updateStats();
+  document.getElementById("output").textContent = "記憶をリセットしました。";
+}
+
+updateStats();
+</script>
+</body>
+</html>
